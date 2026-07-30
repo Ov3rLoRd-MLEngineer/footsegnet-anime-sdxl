@@ -135,4 +135,6 @@ If FootSegNet is useful to you, consider supporting further development:
 
 Built on [Segment Anything](https://github.com/facebookresearch/segment-anything)
 (Meta AI, Apache 2.0). Part of the [Ov3rLoRd](https://github.com/g915tlk-design/OVERLORD)
-pipeline (Onibaku Gumi).
+pipeline (Onibaku Gumi). Sibling model:
+[HandSegNet](https://github.com/Ov3rLoRd-MLEngineer/handsegnet)
+(hands, same architecture and training recipe).
