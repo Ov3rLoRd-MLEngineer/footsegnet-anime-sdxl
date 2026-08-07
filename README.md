@@ -1,4 +1,8 @@
-# FootSegNet
+# FootSegNet — Anime/Illustration Foot & Shoe Segmentation for ComfyUI
+
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![HuggingFace Model](https://img.shields.io/badge/%F0%9F%A4%97%20HuggingFace-footsegnet--anime--sdxl-yellow)](https://huggingface.co/Ov3rLoRd-MLEngineer/footsegnet-anime-sdxl)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/ov3rlord)
 
 FootSegNet is a **SAM ViT-B fine-tune specialized in segmenting feet and
 shoes on anime-style illustrations**. It exists because generic SAM
@@ -10,18 +14,21 @@ anime dataset to fix that, while keeping the rest of SAM (image encoder,
 prompt encoder) frozen and untouched.
 
 It was built as a component of a personal anime image/video generation
-pipeline ([Ov3rLoRd](https://github.com/g915tlk-design/OVERLORD), *Onibaku
-Gumi*), to drive targeted inpainting of feet/shoes without disturbing the
+pipeline ([Ov3rLoRd](https://github.com/Ov3rLoRd-MLEngineer)), to drive
+targeted inpainting of feet/shoes without disturbing the
 rest of a frame — but the model itself is a plain SAM checkpoint with no
 pipeline-specific code baked in, and works standalone for anyone who needs
 foot/shoe masks on anime-style images (dataset curation, cutout tools,
-your own inpainting pipeline, etc.).
+ComfyUI custom nodes, your own inpainting pipeline, etc.).
 
-Model weights: [huggingface.co/Ov3rLoRd-MLEngineer/footsegnet](https://huggingface.co/Ov3rLoRd-MLEngineer/footsegnet)
+### Not to be confused with
 
-This repository contains only the standalone inference and checkpoint
-conversion scripts — it is intentionally decoupled from the private
-Ov3rLoRd pipeline (no shared config, no pipeline-specific imports).
+This is **not** a medical/biometric foot-segmentation model (the kind used
+in academic literature for e.g. diabetic foot ulcer analysis or gait/plantar
+pressure studies). FootSegNet has nothing to do with that domain: it's a SAM
+fine-tune trained purely on anime/illustration renders, meant for
+image-generation post-processing (targeted inpainting, cutouts) — not
+medical imaging or biometrics.
 
 ## Results
 
@@ -32,45 +39,59 @@ Ov3rLoRd pipeline (no shared config, no pipeline-specific imports).
 | Augmentation | horizontal flip × ±15° rotation → 1620 train samples from 270 base images (30 held out for validation, unaugmented) |
 | Trainable parameters | mask decoder only, ~4M of the model's 93.7M total (image encoder + prompt encoder frozen) |
 | Validation IoU | **0.9277** |
-| Checkpoint size | 375 MB (`.pth`) / 375 MB (`.safetensors`, lossless conversion) |
+| Checkpoint size | 375 MB (`.pth`) / 375 MB (`.safetensors`, lossless conversion — see below) |
 
 The validation IoU is measured against the same box-prompted setup used at
 train time (ground-truth foot bounding box, no jitter) — see
 [Limitations](#limitations) for what happens outside that setup.
 
-## Setup
-
-```bash
-pip install -r requirements.txt
-# torch/torchvision from https://pytorch.org/get-started/locally/ first
-# (CUDA build recommended) if requirements.txt doesn't already pull a
-# suitable one for your platform.
-```
-
-Download a checkpoint (`.pth` or `.safetensors`, both work) from the
-[HuggingFace model repo](https://huggingface.co/Ov3rLoRd-MLEngineer/footsegnet).
-
 ## Usage
 
+Requires `torch`, `torchvision`, `Pillow`, `numpy`, and Meta's
+`segment-anything` package. `safetensors` is only needed if you use the
+`.safetensors` checkpoint instead of the original `.pth`.
+
 ```bash
-python standalone_infer.py --image examples/sample.png --checkpoint footsegnet_vit_b_best.safetensors \
-    --box 428,730,175,534 --output examples/sample_footmask.png
+pip install torch torchvision pillow numpy
+pip install git+https://github.com/facebookresearch/segment-anything.git
 ```
 
-`--box` is `x,y,w,h` in pixels around the foot/shoe region. Omitting it
-segments the whole image, which is **not** what you want for this model
-(see [Limitations](#limitations)) — the example above uses the real
-ground-truth box for `examples/sample.png` from FootSegNet's own training
-set, as a sanity-check reference.
+Minimal example (see `standalone_infer.py` in this repo for a complete,
+dependency-free CLI script):
+
+```python
+import torch
+from segment_anything import sam_model_registry, SamPredictor
+from PIL import Image
+import numpy as np
+
+sam = sam_model_registry["vit_b"](checkpoint=None)
+state_dict = torch.load("footsegnet_vit_b_best.pth", map_location="cpu", weights_only=True)
+# or: from safetensors.torch import load_file; state_dict = load_file("footsegnet_vit_b_best.safetensors")
+sam.load_state_dict(state_dict)
+sam.to("cuda").eval()
+
+predictor = SamPredictor(sam)
+image = np.array(Image.open("character.png").convert("RGB"))
+predictor.set_image(image)
+
+# box = (x1, y1, x2, y2) around the foot/shoe region — see Limitations
+box = np.array([517, 1109, 738, 1404])
+masks, scores, _ = predictor.predict(box=box, multimask_output=False)
+Image.fromarray((masks[0] * 255).astype("uint8")).save("foot_mask.png")
+```
 
 Output convention: **white (255) = foot/shoe, black (0) = background**
-(standard segmentation convention).
+(standard segmentation convention). If you're wiring this into a
+pipeline that expects the inverse (black = region to inpaint), invert
+the mask yourself — the Ov3rLoRd pipeline's own `infer.py` does exactly
+that for its internal use.
 
 ### Converting to safetensors
 
-`convert_to_safetensors.py` does a lossless conversion of the original
-`.pth` state dict (verified tensor-for-tensor identical after round-trip —
-no quantization, no precision loss):
+`convert_to_safetensors.py` in this repo does a lossless conversion of the
+original `.pth` state dict (verified tensor-for-tensor identical after
+round-trip — no quantization, no precision loss):
 
 ```bash
 python convert_to_safetensors.py --input footsegnet_vit_b_best.pth --output footsegnet_vit_b_best.safetensors --verify
@@ -118,23 +139,21 @@ Other things to know:
 
 ## License
 
-The code in this repository (inference and conversion scripts) is licensed
-under **MIT** — see [LICENSE](LICENSE).
-
-The published model weights on
-[HuggingFace](https://huggingface.co/Ov3rLoRd-MLEngineer/footsegnet) are
-licensed separately under **Apache 2.0** (the patent clause is relevant
-for a reusable downstream model) — see the model card there for details.
+Apache 2.0. Attribution appreciated: *FootSegNet by Ov3rLoRd*.
 
 ## Support this project
 
 If FootSegNet is useful to you, consider supporting further development:
 [Ko-fi](https://ko-fi.com/ov3rlord)
 
+(GitHub Sponsors is pending approval — will be added here once available.)
+
 ## Acknowledgements
 
 Built on [Segment Anything](https://github.com/facebookresearch/segment-anything)
-(Meta AI, Apache 2.0). Part of the [Ov3rLoRd](https://github.com/g915tlk-design/OVERLORD)
-pipeline (Onibaku Gumi). Sibling model:
-[HandSegNet](https://github.com/Ov3rLoRd-MLEngineer/handsegnet)
-(hands, same architecture and training recipe).
+(Meta AI, Apache 2.0). Part of the [Ov3rLoRd](https://github.com/Ov3rLoRd-MLEngineer)
+pipeline. Code repository:
+[github.com/Ov3rLoRd-MLEngineer/footsegnet-anime-sdxl](https://github.com/Ov3rLoRd-MLEngineer/footsegnet-anime-sdxl).
+Sibling model: [HandSegNet](https://huggingface.co/Ov3rLoRd-MLEngineer/handsegnet-anime-sdxl)
+(hands, same architecture and training recipe, released later from the same
+pipeline).
